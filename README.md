@@ -47,7 +47,7 @@ permissions:
 
 jobs:
   fix:
-    uses: ShaneDeconinck/elixir-fix/.github/workflows/fix.yml@v1
+    uses: abovebeyond-ai/elixir-fix/.github/workflows/fix.yml@v1
     with:
       plan: ${{ inputs.plan }}
 ```
