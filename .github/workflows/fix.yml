@@ -131,7 +131,7 @@ jobs:
       # zonder dat er ergens een kopie ligt te verouderen.
       - uses: actions/checkout@v4
         with:
-          repository: ShaneDeconinck/elixir-fix
+          repository: abovebeyond-ai/elixir-fix
           ref: v1
           path: .elixir-fix
 
