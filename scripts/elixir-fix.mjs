@@ -12,6 +12,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { versionsInFile, moved, compare, writeJsonLike } from './lockfile.mjs'
 
 const plan = JSON.parse(process.env.PLAN || '[]')
 if (!plan.length) {
@@ -83,6 +84,12 @@ let composerLock = false
 const perLock = {}
 for (const item of plan) (perLock[item.lock] ||= []).push(item)
 
+// Every version in every lockfile we are about to touch, so the result can say what moved
+// beyond the plan. `composer require -W` on laravel/framework brings along whatever the
+// framework depends on, and a pull request that names five packages while fifty-eight
+// moved asks the reviewer to trust what they cannot see.
+const before = Object.fromEntries(Object.keys(perLock).map((lock) => [lock, versionsInFile(join(process.cwd(), lock))]))
+
 for (const [lock, items] of Object.entries(perLock)) {
   const dir = dirname(lock) === '.' ? process.cwd() : join(process.cwd(), dirname(lock))
   const composer = lock.endsWith('composer.lock')
@@ -143,9 +150,10 @@ for (const [lock, items] of Object.entries(perLock)) {
         run('npm', ['install', '--no-audit', '--no-fund', `${item.pkg}@${item.to}`], dir)
       } else {
         const pkgPath = join(dir, 'package.json')
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+        const original = readFileSync(pkgPath, 'utf8')
+        const pkg = JSON.parse(original)
         pkg.overrides = { ...(pkg.overrides || {}), [item.pkg]: item.to }
-        run('node', ['-e', `require('fs').writeFileSync(${JSON.stringify(pkgPath)}, ${JSON.stringify(JSON.stringify(pkg, null, 2) + '\n')})`], dir)
+        writeJsonLike(pkgPath, pkg, original)
         run('npm', ['install', '--no-audit', '--no-fund'], dir)
       }
       gedaan.push({ ...item, direct })
@@ -176,23 +184,12 @@ for (const item of gedaan) {
   // Bij composer telt "minstens zo nieuw": require ^7.29 mag 7.29.4 opleveren, en dat is
   // geen mislukking maar precies de bedoeling van een caret.
   const goed = item.lock.endsWith('composer.lock')
-    ? versies.every((v) => vergelijk(v, item.to) >= 0)
+    ? versies.every((v) => compare(v, item.to) >= 0)
     : versies.includes(item.to)
 
   if (versies.length && !goed) {
     blijft.push({ pkg: item.pkg, why: `lockfile draagt ${versies.join(', ')} en niet ${item.to}` })
   }
-}
-
-/** Versies vergelijken zonder afhankelijkheid: -1, 0 of 1. */
-function vergelijk(a, b) {
-  const stukken = (v) => String(v).split('.').map((n) => parseInt(n, 10) || 0)
-  const [x, y] = [stukken(a), stukken(b)]
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1
-  }
-
-  return 0
 }
 
 // Wat niet bewezen is, hoort ook niet in de wijziging te blijven staan.
@@ -207,7 +204,8 @@ if (blijft.length && !composerLock) {
     const pkgPath = join(dir, 'package.json')
     if (!existsSync(pkgPath)) continue
 
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    const original = readFileSync(pkgPath, 'utf8')
+    const pkg = JSON.parse(original)
     let geraakt = false
     for (const b of blijft) {
       if (pkg.overrides?.[b.pkg]) {
@@ -218,7 +216,7 @@ if (blijft.length && !composerLock) {
     if (!geraakt) continue
 
     if (!Object.keys(pkg.overrides).length) delete pkg.overrides
-    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
+    writeJsonLike(pkgPath, pkg, original)
     try {
       run('npm', ['install', '--no-audit', '--no-fund'], dir)
     } catch {
@@ -232,6 +230,9 @@ const uitslag = {
   applied: gedaan.filter((g) => !blijft.some((b) => b.pkg === g.pkg)),
   failed: mislukt,
   unproven: blijft,
+  // Read after any revert above, so it is what the branch will carry.
+  moved: Object.entries(before).flatMap(([lock, versions]) =>
+    moved(versions, versionsInFile(join(process.cwd(), lock)), lock)),
 }
 
 console.log(JSON.stringify(uitslag, null, 2))
