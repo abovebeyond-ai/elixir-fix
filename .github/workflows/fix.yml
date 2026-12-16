@@ -242,6 +242,30 @@ jobs:
             echo "geen Pint in dit project; de bestanden blijven zoals de hand ze schreef"
           fi
 
+      # A fresh install from what the branch will carry, before the judge. The tests after
+      # the change used to run on the node_modules the hand had just installed into, and a
+      # manifest that no longer matched its lockfile passed here and failed `npm ci` in the
+      # project's own CI (afrodidact-website#56, December 2026). Every npm lockfile the hand
+      # changed is installed again from scratch, the way that CI will.
+      - name: Fresh install
+        id: fresh
+        if: steps.fix.outputs.uitslag != ''
+        env:
+          UITSLAG: ${{ steps.fix.outputs.uitslag }}
+        run: |
+          set -euo pipefail
+          locks="$(node -e 'const u = JSON.parse(process.env.UITSLAG || "{}"); console.log([...new Set((u.applied || []).map((a) => a.lock).filter((l) => typeof l === "string" && l.endsWith("package-lock.json")))].join("\n"))')"
+          if [ -z "$locks" ]; then
+            echo "no npm lockfile changed"
+            exit 0
+          fi
+          while IFS= read -r lock; do
+            dir="$(dirname "$lock")"
+            echo "npm ci in $dir"
+            rm -rf "$dir/node_modules"
+            (cd "$dir" && npm ci --no-audit --no-fund)
+          done <<< "$locks"
+
       - name: Tests achteraf
         id: judge
         run: ${{ inputs.test }}
