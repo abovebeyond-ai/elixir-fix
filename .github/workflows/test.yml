@@ -49,4 +49,14 @@ jobs:
               assert naam in (bewaren.get('env') or {}), f'{naam} bereikt de uitslag niet meer'
           assert 'u.judge' in bewaren['run'], 'de uitslag draagt de rechter niet meer'
           print('de rechter staat in de uitslag, met de twee uitkomsten waar de hand op steunt')
+
+          # The judge runs on a fresh install of what the branch will carry. Without it a
+          # manifest that no longer matched its lockfile passed the judge here and failed
+          # npm ci in the project's CI (afrodidact-website#56).
+          order = [s.get('id') for s in steps]
+          assert 'fresh' in order, 'the fresh install before the judge is gone'
+          assert order.index('fix') < order.index('fresh') < order.index('judge'), 'the fresh install no longer sits between the fix and the judge'
+          fresh = next(s for s in steps if s.get('id') == 'fresh')
+          assert 'npm ci' in fresh['run'] and 'node_modules' in fresh['run'], 'the fresh install no longer installs from scratch'
+          print('the judge runs on a fresh install of the changed lockfiles')
           PY
