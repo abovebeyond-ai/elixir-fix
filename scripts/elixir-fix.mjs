@@ -138,6 +138,11 @@ for (const [lock, items] of Object.entries(perLock)) {
       continue
     }
 
+    // An override that npm refuses must not stay behind. npm stops on ETARGET before it
+    // writes the lockfile, so the branch carried a package.json pinning a version that
+    // does not exist next to an untouched lockfile: npm ci failed in the project's CI,
+    // while the judge here ran on the node_modules that were already installed.
+    let restore = null
     try {
       if (composer) {
         // -W is geen doordrukken maar een ruimere zoekruimte: zonder weigert composer met
@@ -154,10 +159,12 @@ for (const [lock, items] of Object.entries(perLock)) {
         const pkg = JSON.parse(original)
         pkg.overrides = { ...(pkg.overrides || {}), [item.pkg]: item.to }
         writeJsonLike(pkgPath, pkg, original)
+        restore = () => writeFileSync(pkgPath, original)
         run('npm', ['install', '--no-audit', '--no-fund'], dir)
       }
       gedaan.push({ ...item, direct })
     } catch (e) {
+      restore?.()
       // De reden meegeven, want "mislukt" is geen antwoord.
       const uit = (e.stderr || e.stdout || String(e)).split('\n').find((r) => /error|ERR!/i.test(r))
       mislukt.push({ pkg: item.pkg, why: (uit || String(e)).slice(0, 200) })
