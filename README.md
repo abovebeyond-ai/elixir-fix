@@ -105,6 +105,15 @@ databank zelf in docker en wacht tot ze antwoordt.
 workflow-bestand van je project en is dus voor iedereen leesbaar. Een echte sleutel hoort in
 de secrets van de repo, en die heeft deze workflow niet nodig.
 
+## Lock-only lines
+
+A package line can carry `"lockOnly": true` (since December 2026; the maintenance hand sends
+it). The runner then updates inside the constraint the project already names: `composer
+update -W <pkg>` instead of `composer require`, and `npm update <pkg>` instead of `npm install
+<pkg>@<to>`, so composer.json and package.json stay as they were. A newer release in range
+counts as done; a constraint that stops short of `to` lands in `unproven` with the version the
+lockfile carries. Lines without the flag work as before.
+
 ## Een bestandenplan
 
 Sinds 2026-09-13 kent de workflow een tweede soort plan: bestanden in plaats van pakketten.

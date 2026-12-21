@@ -148,9 +148,17 @@ for (const [lock, items] of Object.entries(perLock)) {
         // -W is geen doordrukken maar een ruimere zoekruimte: zonder weigert composer met
         // "fixed to X by a partial update". Composer kent geen overrides, dus een
         // transitief pakket wordt bijgewerkt en niet gepind.
-        run('composer', direct
+        //
+        // lockOnly (the maintenance hand, December 2026): the manifest already allows the
+        // newer version, so update inside the project's own constraint instead of raising
+        // its floor with require. The read-back below says when the constraint stops short.
+        run('composer', direct && !item.lockOnly
           ? ['require', '-W', '--no-interaction', `${item.pkg}:^${item.to}`]
           : ['update', '-W', '--no-interaction', item.pkg], dir)
+      } else if (direct && item.lockOnly) {
+        // Within the range package.json already names: only the lockfile moves, and npm may
+        // land on a release newer than the plan's, which the read-back accepts.
+        run('npm', ['update', '--no-audit', '--no-fund', item.pkg], dir)
       } else if (direct) {
         run('npm', ['install', '--no-audit', '--no-fund', `${item.pkg}@${item.to}`], dir)
       } else {
@@ -189,10 +197,18 @@ for (const item of gedaan) {
         .map((m) => m[1])
 
   // Bij composer telt "minstens zo nieuw": require ^7.29 mag 7.29.4 opleveren, en dat is
-  // geen mislukking maar precies de bedoeling van een caret.
+  // geen mislukking maar precies de bedoeling van een caret. A lock-only npm update is
+  // judged the same way, on the copy the project itself depends on (the top level): npm
+  // update takes the newest release in range, and a nested copy of another major is not
+  // what the plan was about.
+  const topLevel = !item.lock.endsWith('composer.lock') && item.lockOnly
+    ? JSON.parse(lock).packages?.[`node_modules/${item.pkg}`]?.version
+    : null
   const goed = item.lock.endsWith('composer.lock')
     ? versies.every((v) => compare(v, item.to) >= 0)
-    : versies.includes(item.to)
+    : item.lockOnly
+      ? topLevel != null && compare(topLevel, item.to) >= 0
+      : versies.includes(item.to)
 
   if (versies.length && !goed) {
     blijft.push({ pkg: item.pkg, why: `lockfile draagt ${versies.join(', ')} en niet ${item.to}` })
