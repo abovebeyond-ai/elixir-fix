@@ -149,9 +149,10 @@ Elke stap is er een, en ze staan in deze volgorde omdat elke volgende duurder is
 5. **teruglezen** — staat de nieuwe versie echt in de lockfile, of zei npm alleen ja?
 6. **pas dan** een tak omhoog
 
-Wat de workflow weigert, zegt ze erbij. Een override geldt bijvoorbeeld voor álle kopieën
-van een pakket in de boom; draagt de lockfile er twee majors van, dan gebeurt er niets en
-staat de reden in de uitslag.
+What the workflow refuses, it says. An override moves every copy of a package in the tree, so
+a package that sits there on several majors gets no override: `npm update <pkg>` moves each copy
+inside the range its own parent names, and the read-back judges every line of the plan on its own
+major. A line whose parent holds it back lands in `unproven`; the lines that moved stand.
 
 ## Uitslag
 
@@ -160,7 +161,7 @@ Als artifact `elixir-fix` met één `uitslag.json`:
 ```json
 {
   "applied": [{"pkg": "tar", "to": "7.5.21", "lock": "package-lock.json", "direct": false}],
-  "failed": [{"pkg": "brace-expansion", "why": "de boom draagt 2 en 5.x van dit pakket"}],
+  "failed": [{"pkg": "vite", "lock": "package-lock.json", "why": "npm error code ETARGET; npm error notarget No matching version found for vite@8.2.5."}],
   "unproven": [],
   "branch": "elixir/security-2026-08-28-1308"
 }

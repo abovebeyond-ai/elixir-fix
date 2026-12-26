@@ -12,7 +12,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { versionsInFile, moved, compare, writeJsonLike } from './lockfile.mjs'
+import { versionsInFile, moved, compare, line, writeJsonLike } from './lockfile.mjs'
 
 const plan = JSON.parse(process.env.PLAN || '[]')
 if (!plan.length) {
@@ -77,6 +77,17 @@ if (plan.some((item) => item.kind === 'file' || item.kind === 'meta')) {
 
 const gedaan = []
 const mislukt = []
+// Every override this run wrote, with what the project had there before: `lock pkg` => value.
+const overridden = new Map()
+
+// The reason travels along, because "failed" is no answer. npm opens with a code (ETARGET)
+// and says what is wrong on a later line; both go, so nobody has to look the code up.
+const reason = (e) => {
+  const rows = (e.stderr || e.stdout || String(e)).split('\n').filter((r) => /error|ERR!/i.test(r))
+  const said = rows.find((r) => /No matching version|ERESOLVE|could not resolve/i.test(r))
+
+  return [...new Set([rows[0], said])].filter(Boolean).join('; ').slice(0, 200) || String(e).slice(0, 200)
+}
 let composerLock = false
 
 // Per lockfile, niet per project: een repo met workspaces heeft er meerdere, en een
@@ -97,14 +108,14 @@ for (const [lock, items] of Object.entries(perLock)) {
   const manifestNaam = composer ? 'composer.json' : 'package.json'
   const manifest = JSON.parse(readFileSync(join(dir, manifestNaam), 'utf8'))
 
-  // Welke versies van dit pakket staan er in de boom? Een override geldt voor ALLE
-  // kopieën, dus dat is de vraag die vooraf gesteld hoort te worden.
-  const lockText = readFileSync(join(process.cwd(), lock), 'utf8')
-  const versiesVan = (pkg) => [...new Set([...lockText.matchAll(
-    new RegExp(`"node_modules/(?:[^"]*/)?${pkg.replace(/[/\\^$*+?.()|[\]{}]/g, '\\$&')}"[^}]*?"version": "([^"]+)"`, 'g'),
-  )].map((m) => m[1]))]
+  // Which versions of this package does the tree carry? An override moves EVERY copy, so
+  // that is the question to ask first. Read by package name, not by the tail of the path:
+  // until December 2026 @module-federation/vite 1.x counted as a second major of vite, and
+  // a critical fix in vite was refused over a package that is not vite.
+  const versiesVan = (pkg) => versionsInFile(join(process.cwd(), lock))[pkg] ?? []
 
-  const gemeld = new Set()
+  // The packages npm already updated line by line in this lockfile; see below.
+  const perLine = new Map()
   for (const item of items) {
     // Direct installeren, transitief overriden. Een transitief pakket als directe
     // afhankelijkheid bijzetten liegt over wat het project gebruikt, lang nadat het lek
@@ -114,27 +125,26 @@ for (const [lock, items] of Object.entries(perLock)) {
       : ['dependencies', 'devDependencies', 'optionalDependencies']
     const direct = velden.some((sleutel) => manifest[sleutel]?.[item.pkg])
 
-    // Meerdere majors van hetzelfde pakket: dan zet een override ze allemaal op één versie,
-    // en de andere lijn krijgt een stille downgrade. Zo brak brace-expansion de build van de
-    // frituur: 5.x werd teruggezet naar 2.x, en die consumenten verwachten een export die
-    // daar niet bestaat. Dit is werk voor een mens, geen boom om door te drukken.
+    // Several majors of one package: an override would put them all on one version, and the
+    // other line gets a silent downgrade. That is how brace-expansion broke a build: 5.x went
+    // back to 2.x, and its consumers expect an export that is not there.
     //
-    // Eén melding per pakket. Het plan draagt een regel per kwetsbare versie (brace-expansion
-    // 2.1.1 én 5.0.6), en elke regel kwam hier langs: dezelfde reden stond twee keer in
-    // Portal. De reden zelf noemt de versies al.
-    //
-    // In het Engels, zoals alles wat in Portal terechtkomt: de andere redenen van de fixer
-    // zijn dat ook, en één Nederlandse regel ertussen leest als een storing in plaats van
-    // als een uitslag.
-    const majors = new Set(versiesVan(item.pkg).map((v) => v.split('.')[0]))
-    if (!composer && !direct && majors.size > 1) {
-      if (!gemeld.has(item.pkg)) {
-        gemeld.add(item.pkg)
-        mislukt.push({
-          pkg: item.pkg,
-          why: `the tree carries ${[...majors].join(' and ')}.x of this package; an override would move them all`,
-        })
+    // Until December 2026 such a package was left to a person, and three projects asked for
+    // semver every day while nothing moved, although every line had its own patch release.
+    // `npm update` moves each copy inside the range its own parent names, so no line can
+    // cross a major, and it needs no override. One call moves all lines, so it runs once per
+    // package; the read-back judges each line on its own.
+    if (!composer && !direct && new Set(versiesVan(item.pkg).map(line)).size > 1) {
+      if (!perLine.has(item.pkg)) {
+        try {
+          run('npm', ['update', '--no-audit', '--no-fund', item.pkg], dir)
+          perLine.set(item.pkg, null)
+        } catch (e) {
+          perLine.set(item.pkg, reason(e))
+          mislukt.push({ pkg: item.pkg, lock: item.lock, why: reason(e) })
+        }
       }
+      if (perLine.get(item.pkg) === null) gedaan.push({ ...item, direct, perLine: true })
       continue
     }
 
@@ -165,17 +175,19 @@ for (const [lock, items] of Object.entries(perLock)) {
         const pkgPath = join(dir, 'package.json')
         const original = readFileSync(pkgPath, 'utf8')
         const pkg = JSON.parse(original)
+        const pinned = pkg.overrides?.[item.pkg]
         pkg.overrides = { ...(pkg.overrides || {}), [item.pkg]: item.to }
         writeJsonLike(pkgPath, pkg, original)
         restore = () => writeFileSync(pkgPath, original)
         run('npm', ['install', '--no-audit', '--no-fund'], dir)
+        // What the project itself had pinned, for the revert of an override that proves nothing.
+        const key = `${lock} ${item.pkg}`
+        if (!overridden.has(key)) overridden.set(key, pinned)
       }
       gedaan.push({ ...item, direct })
     } catch (e) {
       restore?.()
-      // De reden meegeven, want "mislukt" is geen antwoord.
-      const uit = (e.stderr || e.stdout || String(e)).split('\n').find((r) => /error|ERR!/i.test(r))
-      mislukt.push({ pkg: item.pkg, why: (uit || String(e)).slice(0, 200) })
+      mislukt.push({ pkg: item.pkg, lock: item.lock, why: reason(e) })
     }
   }
 }
@@ -183,18 +195,10 @@ for (const [lock, items] of Object.entries(perLock)) {
 // Bewijzen, niet beweren: de lockfile teruglezen. Staat de oude versie er nog, dan telt de
 // update niet, hoe vrolijk het commando ook deed.
 const blijft = []
+const unproven = new Set()
 for (const item of gedaan) {
   if (!existsSync(item.lock)) continue
-  const lock = readFileSync(item.lock, 'utf8')
-  const veilig = item.pkg.replace(/[/\\^$*+?.()|[\]{}]/g, '\\$&')
-
-  const versies = item.lock.endsWith('composer.lock')
-    ? [...JSON.parse(lock).packages ?? [], ...JSON.parse(lock)['packages-dev'] ?? []]
-        .filter((p) => p.name === item.pkg)
-        // composer schrijft v7.29.0 waar het advies 7.29.0 zegt.
-        .map((p) => String(p.version).replace(/^v/, ''))
-    : [...lock.matchAll(new RegExp(`"node_modules/(?:[^"]*/)?${veilig}"[^}]*?"version": "([^"]+)"`, 'g'))]
-        .map((m) => m[1])
+  const versies = versionsInFile(item.lock)[item.pkg] ?? []
 
   // Bij composer telt "minstens zo nieuw": require ^7.29 mag 7.29.4 opleveren, en dat is
   // geen mislukking maar precies de bedoeling van een caret. A lock-only npm update is
@@ -202,16 +206,20 @@ for (const item of gedaan) {
   // update takes the newest release in range, and a nested copy of another major is not
   // what the plan was about.
   const topLevel = !item.lock.endsWith('composer.lock') && item.lockOnly
-    ? JSON.parse(lock).packages?.[`node_modules/${item.pkg}`]?.version
+    ? JSON.parse(readFileSync(item.lock, 'utf8')).packages?.[`node_modules/${item.pkg}`]?.version
     : null
   const goed = item.lock.endsWith('composer.lock')
     ? versies.every((v) => compare(v, item.to) >= 0)
     : item.lockOnly
       ? topLevel != null && compare(topLevel, item.to) >= 0
-      : versies.includes(item.to)
+      : item.perLine
+        // The copies on this line only. A line that is gone carries nothing vulnerable.
+        ? versies.filter((v) => line(v) === line(item.to)).every((v) => compare(v, item.to) >= 0)
+        : versies.includes(item.to)
 
   if (versies.length && !goed) {
-    blijft.push({ pkg: item.pkg, why: `lockfile draagt ${versies.join(', ')} en niet ${item.to}` })
+    unproven.add(item)
+    blijft.push({ pkg: item.pkg, lock: item.lock, why: `the lockfile carries ${versies.join(', ')}, not ${item.to}` })
   }
 }
 
@@ -230,11 +238,13 @@ if (blijft.length && !composerLock) {
     const original = readFileSync(pkgPath, 'utf8')
     const pkg = JSON.parse(original)
     let geraakt = false
-    for (const b of blijft) {
-      if (pkg.overrides?.[b.pkg]) {
-        delete pkg.overrides[b.pkg]
-        geraakt = true
-      }
+    // Only what this run pinned, and back to what the project had there.
+    for (const item of unproven) {
+      const key = `${lock} ${item.pkg}`
+      if (item.lock !== lock || !overridden.has(key)) continue
+      if (overridden.get(key) === undefined) delete pkg.overrides[item.pkg]
+      else pkg.overrides[item.pkg] = overridden.get(key)
+      geraakt = true
     }
     if (!geraakt) continue
 
@@ -250,7 +260,9 @@ if (blijft.length && !composerLock) {
 }
 
 const uitslag = {
-  applied: gedaan.filter((g) => !blijft.some((b) => b.pkg === g.pkg)),
+  // Per line of the plan, not per name: one semver line or one lockfile that stayed behind
+  // does not take back the ones that moved.
+  applied: gedaan.filter((g) => !unproven.has(g)),
   failed: mislukt,
   unproven: blijft,
   // Read after any revert above, so it is what the branch will carry.
