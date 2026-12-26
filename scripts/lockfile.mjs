@@ -73,11 +73,14 @@ export function moved(before, after, lock) {
 
 /** The semver lines a set of versions sits on: '2' for 2.x, '0.18' below 1.0. */
 function lines(versions) {
-  return [...new Set(versions.map((v) => {
-    const [major, minor] = String(v).split('.')
+  return [...new Set(versions.map(line))].sort()
+}
 
-    return major === '0' ? `0.${minor ?? '0'}` : major
-  }))].sort()
+/** The semver line of one version: '2' for 2.x, '0.18' below 1.0. */
+export function line(version) {
+  const [major, minor] = String(version).split('.')
+
+  return major === '0' ? `0.${minor ?? '0'}` : major
 }
 
 /** Compare two versions without a dependency: -1, 0 or 1. Pre-release tails count as 0. */
